@@ -11,7 +11,7 @@ class SendToReadwisePlugin(InterfaceActionBase):
     )
     supported_platforms = ['windows', 'osx', 'linux']
     author = 'Paris Prado'
-    version = (1, 0, 1)
+    version = (1, 0, 2)
     minimum_calibre_version = (6, 2, 1)
 
     actual_plugin = 'calibre_plugins.send_to_readwise.ui:InterfacePlugin'

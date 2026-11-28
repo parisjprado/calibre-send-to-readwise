@@ -103,13 +103,19 @@ def validate_upload_url(upload_url):
 
 
 def _apply_security_attributes(req):
-    # Prevent automatic cross-origin redirects from leaking Authorization headers or book data.
+    # Allow only same-origin HTTPS redirects; block cross-origin and HTTP downgrade redirects
+    # so Authorization headers and book data are never forwarded to third-party hosts.
     if hasattr(QNetworkRequest.Attribute, 'RedirectPolicyAttribute') and hasattr(
         QNetworkRequest, 'RedirectPolicy'
     ):
+        policy = getattr(
+            QNetworkRequest.RedirectPolicy,
+            'SameOriginRedirectPolicy',
+            QNetworkRequest.RedirectPolicy.ManualRedirectPolicy,
+        )
         req.setAttribute(
             QNetworkRequest.Attribute.RedirectPolicyAttribute,
-            QNetworkRequest.RedirectPolicy.ManualRedirectPolicy,
+            policy,
         )
 
     # Never persist API responses (which may include presigned upload URLs) in Qt's disk cache.
@@ -227,7 +233,13 @@ def parse_error_response(reply):
         except ValueError:
             retry_after = None
 
-    raw_bytes = bytes(reply.read(MAX_RESPONSE_BYTES).data())
+    raw_chunk = reply.read(MAX_RESPONSE_BYTES)
+    if raw_chunk is None:
+        raw_bytes = b''
+    elif hasattr(raw_chunk, 'data'):
+        raw_bytes = bytes(raw_chunk.data())
+    else:
+        raw_bytes = bytes(raw_chunk)
     raw_text = raw_bytes.decode('utf-8', 'replace')
 
     code = None
