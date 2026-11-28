@@ -1,0 +1,75 @@
+name: Build & Draft Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+permissions: {}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify tag matches plugin version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          python3 - <<'EOF'
+          import ast
+          import os
+          import sys
+
+          tag = os.environ['TAG'].lstrip('v')
+          with open('__init__.py', 'r', encoding='utf-8') as f:
+              tree = ast.parse(f.read(), filename='__init__.py')
+
+          plugin_version = None
+          for node in ast.walk(tree):
+              if isinstance(node, ast.Assign):
+                  for target in node.targets:
+                      if isinstance(target, ast.Name) and target.id == 'version':
+                          plugin_version = ast.literal_eval(node.value)
+                          break
+
+          if not isinstance(plugin_version, tuple):
+              sys.exit('ERROR: Could not find version tuple in __init__.py')
+
+          version_str = '.'.join(str(part) for part in plugin_version)
+          if version_str != tag:
+              sys.exit(
+                  f'ERROR: Git tag v{tag} does not match __init__.py version ({version_str})'
+              )
+          print(f'Verified tag v{tag} matches __init__.py version {plugin_version}')
+          EOF
+
+      - name: Compile Python files and build SendToReadwise.zip
+        run: |
+          python3 -m py_compile *.py
+          rm -rf __pycache__
+          python3 build.py
+          unzip -l SendToReadwise.zip
+          sha256sum SendToReadwise.zip
+
+      - name: Create or update draft GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" SendToReadwise.zip --clobber
+          else
+            gh release create "$TAG" SendToReadwise.zip \
+              --draft \
+              --title "$TAG" \
+              --generate-notes
+          fi
