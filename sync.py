@@ -19,6 +19,8 @@ from qt.core import (
     QWidget,
 )
 
+from calibre.utils.config import config_dir
+
 from calibre_plugins.send_to_readwise import state
 from calibre_plugins.send_to_readwise.check_worker import CheckWorker
 from calibre_plugins.send_to_readwise.config import get_account_by_id, get_accounts, prefs
@@ -32,10 +34,11 @@ class SyncWidget(QWidget):
     def __init__(self, gui, do_user_config, selected_book_ids, is_sync_selected):
         QWidget.__init__(self, gui)
 
-        self.logger = Logger(path.join(gui.current_db.library_path, 'send_to_readwise_sync.log'))
+        log_dir = path.join(config_dir, 'plugins') if config_dir else gui.current_db.library_path
+        self.logger = Logger(path.join(log_dir, 'send_to_readwise.log'))
         self.logger.info(
-            'Open upload dialog: selected_book_ids={}; is_sync_selected={}'.format(
-                selected_book_ids, is_sync_selected
+            'Open upload dialog: selected_count={}; is_sync_selected={}'.format(
+                len(selected_book_ids), is_sync_selected
             )
         )
 
@@ -113,6 +116,7 @@ class SyncWidget(QWidget):
         self.info.setContentsMargins(0, 0, 0, 0)
         self.l.addLayout(self.info)
         self.msg = QLabel()
+        self.msg.setTextFormat(Qt.TextFormat.PlainText)
         self.info.addWidget(self.msg)
         self.info.addStretch()
         self.log_btn = QLabel('<a href="#">Log</a>')
@@ -203,6 +207,17 @@ class SyncWidget(QWidget):
             self.worker_thread.deleteLater()
             self.worker_thread = None
 
+    def _ask_yes_no(self, message):
+        msg_box = QMessageBox(self)
+        msg_box.setIcon(QMessageBox.Icon.Question)
+        msg_box.setWindowTitle('Send to Readwise')
+        msg_box.setTextFormat(Qt.TextFormat.PlainText)
+        msg_box.setText(message)
+        msg_box.addButton(QMessageBox.StandardButton.No)
+        msg_box.addButton(QMessageBox.StandardButton.Yes)
+        msg_box.setDefaultButton(QMessageBox.StandardButton.Yes)
+        return msg_box.exec() == QMessageBox.StandardButton.Yes
+
     def start(self, _checked=False):
         account_id = self.account_combo.currentData()
         account = get_account_by_id(account_id)
@@ -212,17 +227,13 @@ class SyncWidget(QWidget):
 
         reupload = self.sync_selected_radio.isChecked() and self.reupload_checkbox.isChecked()
         if reupload:
-            reply = QMessageBox.question(
-                self,
-                'Send to Readwise',
+            confirmed = self._ask_yes_no(
                 'Re-upload the selected EPUB files to "{}"?\n\n'
                 'Each uploaded file counts toward Readwise\'s 10 uploads/hour API limit.'.format(
                     account['name']
-                ),
-                QMessageBox.StandardButton.No | QMessageBox.StandardButton.Yes,
-                QMessageBox.StandardButton.Yes,
+                )
             )
-            if reply != QMessageBox.StandardButton.Yes:
+            if not confirmed:
                 return
 
         self._stop_previous_thread()
@@ -315,12 +326,7 @@ class SyncWidget(QWidget):
             return
 
         if len(valid_ids) > HOURLY_UPLOAD_LIMIT:
-            msg_box = QMessageBox(self)
-            msg_box.setWindowTitle('Send to Readwise')
-            msg_box.addButton(QMessageBox.StandardButton.No)
-            msg_box.addButton(QMessageBox.StandardButton.Yes)
-            msg_box.setDefaultButton(QMessageBox.StandardButton.Yes)
-            msg_box.setText(
+            confirmed = self._ask_yes_no(
                 'Readwise Books allows up to {} EPUB uploads per hour via the API.\n\n'
                 'You have {} new EPUB books queued for "{}". Uploads will stop automatically '
                 'if the hourly limit is reached, and you can resume later.\n\n'
@@ -330,8 +336,7 @@ class SyncWidget(QWidget):
                     self.active_account['name'],
                 )
             )
-            reply = msg_box.exec()
-            if reply != QMessageBox.StandardButton.Yes:
+            if not confirmed:
                 self.in_progress = False
                 self.msg.setText('Canceled.')
                 self.finish_sync()

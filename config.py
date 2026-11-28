@@ -1,5 +1,7 @@
 __license__ = 'GPL v3'
 
+import html
+import os
 import uuid
 
 from qt.core import (
@@ -15,6 +17,7 @@ from qt.core import (
     QNetworkReply,
     QPushButton,
     QScrollArea,
+    Qt,
     QVBoxLayout,
     QWidget,
 )
@@ -27,7 +30,7 @@ prefs.defaults['accounts'] = []
 prefs.defaults['last_account_id'] = ''
 prefs.defaults['default_shelf'] = 'want_to_read'
 prefs.defaults['api_base'] = 'https://readwise.io/books/api/v1'
-prefs.defaults['debug'] = True
+prefs.defaults['debug'] = False
 
 SHELF_CHOICES = [
     ('Want to Read', 'want_to_read'),
@@ -37,10 +40,30 @@ SHELF_CHOICES = [
 ]
 
 
+def restrict_file_permissions(file_path):
+    """Ensure sensitive config/state/log files are readable only by the current user on POSIX."""
+    if os.name != 'posix' or not file_path:
+        return
+    try:
+        if os.path.exists(file_path):
+            os.chmod(file_path, 0o600)
+    except OSError:
+        pass
+
+
+def has_invalid_token_chars(raw_token):
+    token = (raw_token or '').strip()
+    if token.lower().startswith('token '):
+        token = token[6:].strip()
+    return any(ord(ch) < 32 or ord(ch) == 127 or ch.isspace() for ch in token)
+
+
 def clean_token(raw_token):
     token = (raw_token or '').strip()
     if token.lower().startswith('token '):
         token = token[6:].strip()
+    if any(ord(ch) < 32 or ord(ch) == 127 or ch.isspace() for ch in token):
+        return ''
     return token
 
 
@@ -64,6 +87,9 @@ def get_account_by_id(account_id):
         if acc['id'] == account_id:
             return acc
     return None
+
+
+restrict_file_permissions(getattr(prefs, 'file_path', None))
 
 
 class AccountRow(QWidget):
@@ -243,19 +269,51 @@ class ConfigWidget(QWidget):
         for row in self.rows:
             row.set_show_token(visible)
 
+    def closeEvent(self, event):
+        self._abort_active_replies()
+        QWidget.closeEvent(self, event)
+
+    def _abort_active_replies(self):
+        for reply in list(self._active_replies):
+            try:
+                reply.abort()
+            except RuntimeError:
+                pass
+        self._active_replies.clear()
+
+    def _show_warning(self, message):
+        msg_box = QMessageBox(self)
+        msg_box.setIcon(QMessageBox.Icon.Warning)
+        msg_box.setWindowTitle('Send to Readwise')
+        msg_box.setTextFormat(Qt.TextFormat.PlainText)
+        msg_box.setText(message)
+        msg_box.exec()
+
     def test_row(self, row):
         from calibre_plugins.send_to_readwise import api
 
-        token = clean_token(row.token_edit.text())
+        raw_token = row.token_edit.text()
+        if has_invalid_token_chars(raw_token):
+            row.test_btn.setText('Invalid ✗')
+            row.test_btn.setToolTip('Token contains unexpected whitespace or control characters.')
+            return
+
+        token = clean_token(raw_token)
         if not token:
             row.test_btn.setText('No token')
             row.test_btn.setToolTip('Paste a Readwise access token first')
             return
 
+        try:
+            req = api.build_request('/books', token, params={'limit': '1'})
+        except ValueError as err:
+            row.test_btn.setText('Error ✗')
+            row.test_btn.setToolTip(html.escape(str(err)))
+            return
+
         row.test_btn.setEnabled(False)
         row.test_btn.setText('Testing...')
 
-        req = api.build_request('/books', token, params={'limit': '1'})
         reply = self._network.get(req)
         self._active_replies.add(reply)
         reply.finished.connect(lambda r=reply, target=row: self._on_test_finished(r, target))
@@ -288,24 +346,32 @@ class ConfigWidget(QWidget):
         else:
             row.test_btn.setText('Error ✗')
             detail = err_info['message'] or 'Network error ({})'.format(error)
-            row.test_btn.setToolTip(str(detail))
+            row.test_btn.setToolTip(html.escape(str(detail)[:300]))
 
     def validate(self):
         for row in self.rows:
             name = row.name_edit.text().strip()
-            token = clean_token(row.token_edit.text())
+            raw_token = row.token_edit.text()
+            if has_invalid_token_chars(raw_token):
+                label = name or 'Unnamed account'
+                self._show_warning(
+                    'Account "{}" has a token containing unexpected whitespace or control characters.\n\n'
+                    'Please re-copy your token from readwise.io/access_token.'.format(label)
+                )
+                row.token_edit.setFocus()
+                return False
+            token = clean_token(raw_token)
             if name and not token:
-                QMessageBox.warning(
-                    self,
-                    'Send to Readwise',
+                self._show_warning(
                     'Account "{}" is missing a Readwise access token.\n\n'
-                    'Please paste a token or remove the row before saving.'.format(name),
+                    'Please paste a token or remove the row before saving.'.format(name)
                 )
                 row.token_edit.setFocus()
                 return False
         return True
 
     def save_settings(self):
+        self._abort_active_replies()
         saved_accounts = []
         for row in self.rows:
             token = clean_token(row.token_edit.text())
@@ -328,3 +394,4 @@ class ConfigWidget(QWidget):
 
         prefs['default_shelf'] = self.default_shelf.currentData() or 'want_to_read'
         prefs['debug'] = self.debug.isChecked()
+        restrict_file_permissions(getattr(prefs, 'file_path', None))

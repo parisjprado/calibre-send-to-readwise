@@ -34,15 +34,18 @@ class BookFormat:
         """Ensure file_name is 1..255 characters and ends with lowercase .epub."""
         raw_name = os.path.basename(file_path).strip()
         stem, _ = os.path.splitext(raw_name)
-        stem = stem.strip()
-        if not stem:
+        stem = ''.join(
+            ch for ch in stem
+            if ord(ch) >= 32 and ord(ch) != 127 and ch not in ('/', '\\')
+        ).strip()
+        if not stem or stem in ('.', '..'):
             stem = 'book_{}'.format(book_id)
 
         suffix = '.epub'
         max_stem_len = cls.MAX_FILENAME_LEN - len(suffix)
         if len(stem) > max_stem_len:
             stem = stem[:max_stem_len].rstrip()
-            if not stem:
+            if not stem or stem in ('.', '..'):
                 stem = 'book_{}'.format(book_id)
 
         return stem + suffix

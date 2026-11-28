@@ -98,7 +98,8 @@ class InterfacePlugin(InterfaceAction):
 
     def show_configuration(self):
         base_plugin_object = self.interface_action_base_plugin
-        assert base_plugin_object is not None
+        if base_plugin_object is None:
+            return
         base_plugin_object.do_user_config(parent=self.gui)
 
     def show_dialog(self, is_sync_selected=True):
@@ -111,7 +112,8 @@ class InterfacePlugin(InterfaceAction):
             existing.close()
 
         base_plugin_object = self.interface_action_base_plugin
-        assert base_plugin_object is not None
+        if base_plugin_object is None:
+            return
         do_user_config = base_plugin_object.do_user_config
 
         selected_book_ids = self._get_selected_book_ids()

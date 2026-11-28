@@ -50,7 +50,14 @@ class CheckWorker(QObject):
         self._emit_finished()
 
     def verify_token(self):
-        req = api.build_request('/books', self.account['token'], params={'limit': '1'})
+        try:
+            req = api.build_request('/books', self.account['token'], params={'limit': '1'})
+        except ValueError as err:
+            self.logger.info('Verify token rejected request: {}'.format(err))
+            self.aborted.emit(str(err))
+            self._emit_finished()
+            return
+
         self.logger.info('Verify token for account="{}"'.format(self.account['name']))
         self.reply = self.network.get(req)
         self.reply.finished.connect(self.finish_verify_token)
@@ -95,7 +102,7 @@ class CheckWorker(QObject):
             msg = err_info['message'] or 'Connection error ({}).'.format(error)
             self.aborted.emit(str(msg))
             self.logger.info('Verify token error: status={}; error={}; body={}'.format(
-                status_code, error, err_info['raw_body']
+                status_code, error, api.sanitize_for_log(err_info['raw_body'])
             ))
 
         self.reply.deleteLater()

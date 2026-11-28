@@ -5,9 +5,12 @@ import threading
 
 from calibre.utils.config import JSONConfig
 
+from calibre_plugins.send_to_readwise.config import restrict_file_permissions
+
 state_store = JSONConfig('plugins/send_to_readwise_state')
 state_store.defaults['uploaded'] = {}
 _lock = threading.Lock()
+restrict_file_permissions(getattr(state_store, 'file_path', None))
 
 
 def get_book_key(db, book_id):
@@ -43,3 +46,4 @@ def mark_uploaded(account_id, book_key, upload_id, readwise_book_id=None, file_s
         }
         uploaded[account_id] = account_books
         state_store['uploaded'] = uploaded
+        restrict_file_permissions(getattr(state_store, 'file_path', None))

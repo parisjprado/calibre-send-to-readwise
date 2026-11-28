@@ -74,6 +74,8 @@ class UploadWorker(QObject):
         self.poll_timer.stop()
         if self.reply:
             self.reply.abort()
+        self.upload_url = None
+        self.upload_headers = None
         self.close_file()
 
     def close_file(self):
@@ -92,7 +94,14 @@ class UploadWorker(QObject):
         self.file_path = file_path
         self.file_name = file_name
         self.file_size = file_size
-        self.file_digest = self.calculate_digest(file_path)
+        try:
+            self.file_digest = self.calculate_digest(file_path)
+        except OSError:
+            self.log_info('Could not read EPUB file for digest: book_id={}'.format(book_id))
+            self.failed.emit(self.book_id, 'Could not open EPUB file for reading')
+            self.readyForNext.emit(self.index)
+            return
+
         self.upload_id = None
         self.upload_url = None
         self.upload_headers = None
@@ -106,11 +115,16 @@ class UploadWorker(QObject):
         if self.canceled:
             return
 
-        req = api.build_request(
-            '/uploads',
-            self.account['token'],
-            content_type='application/json',
-        )
+        try:
+            req = api.build_request(
+                '/uploads',
+                self.account['token'],
+                content_type='application/json',
+            )
+        except ValueError as err:
+            self.aborted.emit(str(err))
+            return
+
         payload = json.dumps({
             'items': [{
                 'file_name': self.file_name,
@@ -138,22 +152,34 @@ class UploadWorker(QObject):
             self.readyForNext.emit(self.index)
             return
 
-        item = results[0]
+        item = results[0] if isinstance(results[0], dict) else {}
         if item.get('status') != 'created':
-            err = item.get('error') or {}
-            msg = err.get('message') or 'Failed to initiate upload'
-            self.log_info('Start upload item error: {}'.format(item))
+            err = item.get('error') if isinstance(item.get('error'), dict) else {}
+            msg = api.sanitize_for_log(err.get('message') or 'Failed to initiate upload')
+            self.log_info('Start upload item error: status={}; code={}; message={}'.format(
+                item.get('status'), err.get('code'), msg
+            ))
             self.failed.emit(self.book_id, msg)
             self.readyForNext.emit(self.index)
             return
 
-        upload_obj = item.get('upload') or {}
+        upload_obj = item.get('upload') if isinstance(item.get('upload'), dict) else {}
         self.upload_id = upload_obj.get('id')
         self.upload_url = item.get('upload_url')
         self.upload_headers = item.get('upload_headers') or {'Content-Type': 'application/epub+zip'}
 
         if not self.upload_id or not self.upload_url:
             self.failed.emit(self.book_id, 'Missing upload URL from Readwise')
+            self.readyForNext.emit(self.index)
+            return
+
+        try:
+            self.upload_url = api.validate_upload_url(self.upload_url)
+        except ValueError as err:
+            self.upload_url = None
+            self.upload_headers = None
+            self.log_info('Rejected upload_url for upload_id={}: {}'.format(self.upload_id, err))
+            self.failed.emit(self.book_id, str(err))
             self.readyForNext.emit(self.index)
             return
 
@@ -172,8 +198,18 @@ class UploadWorker(QObject):
             self.readyForNext.emit(self.index)
             return
 
-        req = api.build_s3_put_request(self.upload_url, self.upload_headers)
-        self.log_info('PUT file to upload_url (upload_id={})'.format(self.upload_id))
+        try:
+            req = api.build_s3_put_request(self.upload_url, self.upload_headers)
+        except ValueError as err:
+            self.close_file()
+            self.upload_url = None
+            self.upload_headers = None
+            self.log_info('Rejected S3 upload request: {}'.format(err))
+            self.failed.emit(self.book_id, str(err))
+            self.readyForNext.emit(self.index)
+            return
+
+        self.log_info('PUT file to presigned upload_url (upload_id={})'.format(self.upload_id))
 
         self.reply = self.network.put(req, self.file)
         self.reply.uploadProgress.connect(self.upload_progress)
@@ -186,6 +222,10 @@ class UploadWorker(QObject):
         if retry:
             self.put_file()
             return
+
+        self.upload_url = None
+        self.upload_headers = None
+
         if abort:
             return
         if resp is None:
@@ -199,11 +239,16 @@ class UploadWorker(QObject):
         if self.canceled:
             return
 
-        req = api.build_request(
-            '/uploads/complete',
-            self.account['token'],
-            content_type='application/json',
-        )
+        try:
+            req = api.build_request(
+                '/uploads/complete',
+                self.account['token'],
+                content_type='application/json',
+            )
+        except ValueError as err:
+            self.aborted.emit(str(err))
+            return
+
         payload = json.dumps({
             'items': [{
                 'id': self.upload_id,
@@ -232,20 +277,22 @@ class UploadWorker(QObject):
             self.readyForNext.emit(self.index)
             return
 
-        item = results[0]
+        item = results[0] if isinstance(results[0], dict) else {}
         item_status = item.get('status')
         if item_status == 'error':
-            err = item.get('error') or {}
-            msg = err.get('message') or 'Failed to complete upload'
-            self.log_info('Complete upload item error: {}'.format(item))
+            err = item.get('error') if isinstance(item.get('error'), dict) else {}
+            msg = api.sanitize_for_log(err.get('message') or 'Failed to complete upload')
+            self.log_info('Complete upload item error: status={}; code={}; message={}'.format(
+                item_status, err.get('code'), msg
+            ))
             self.failed.emit(self.book_id, msg)
             self.readyForNext.emit(self.index)
             return
 
-        upload_obj = item.get('upload') or {}
+        upload_obj = item.get('upload') if isinstance(item.get('upload'), dict) else {}
         upload_status = upload_obj.get('upload_status')
         if upload_status == 'ready':
-            book_obj = upload_obj.get('book') or {}
+            book_obj = upload_obj.get('book') if isinstance(upload_obj.get('book'), dict) else {}
             self._record_success(book_obj.get('id'), 'uploaded')
             return
         if upload_status == 'failed':
@@ -262,11 +309,16 @@ class UploadWorker(QObject):
             return
 
         self.poll_attempts += 1
-        req = api.build_request(
-            '/uploads',
-            self.account['token'],
-            params={'ids': str(self.upload_id)},
-        )
+        try:
+            req = api.build_request(
+                '/uploads',
+                self.account['token'],
+                params={'ids': str(self.upload_id)},
+            )
+        except ValueError as err:
+            self.aborted.emit(str(err))
+            return
+
         self.reply = self.network.get(req)
         self.reply.finished.connect(self.complete_poll_status)
 
@@ -286,14 +338,14 @@ class UploadWorker(QObject):
             self._record_success(None, 'uploaded (processing)')
             return
 
-        upload_obj = results[0]
+        upload_obj = results[0] if isinstance(results[0], dict) else {}
         upload_status = upload_obj.get('upload_status')
         self.log_info('Poll upload_id={} attempt={}: status={}'.format(
             self.upload_id, self.poll_attempts, upload_status
         ))
 
         if upload_status == 'ready':
-            book_obj = upload_obj.get('book') or {}
+            book_obj = upload_obj.get('book') if isinstance(upload_obj.get('book'), dict) else {}
             self._record_success(book_obj.get('id'), 'uploaded')
         elif upload_status == 'failed':
             self.failed.emit(
@@ -345,10 +397,18 @@ class UploadWorker(QObject):
             return (None, False, True)
 
         if error == QNetworkReply.NetworkError.NoError:
-            self.log_info('{} response ({}): {}'.format(tag, status_code, raw_body[:500]))
+            if tag == 'Start upload':
+                # Never log Start upload response bodies, which contain presigned S3 upload URLs.
+                self.log_info('{} response ({})'.format(tag, status_code))
+            else:
+                self.log_info('{} response ({}): {}'.format(
+                    tag, status_code, api.sanitize_for_log(raw_body)
+                ))
             if return_json:
                 try:
                     resp = json.loads(raw_body)
+                    if not isinstance(resp, dict):
+                        raise ValueError('Expected JSON object')
                 except ValueError as e:
                     self.log_info('{}: JSON parse error: {}'.format(tag, e))
                     self.failed.emit(self.book_id, 'Cannot parse the server response')
@@ -359,7 +419,7 @@ class UploadWorker(QObject):
             return (resp, False, False)
 
         self.log_info('{} error: status={}; qt_error={}; body={}'.format(
-            tag, status_code, error, raw_body[:500]
+            tag, status_code, error, api.sanitize_for_log(raw_body)
         ))
 
         if not is_s3 and (status_code == 401 or error == QNetworkReply.NetworkError.AuthenticationRequiredError):
